@@ -53,7 +53,8 @@ java_post_processors:
       replacement: "new DataRetrievalFailureException("
     - pattern: "\\s*MockitoAnnotations\\.openMocks\\s*\\(\\s*this\\s*\\)\\s*;?"
       replacement: ""
-
+    - pattern: '(@Test\b[\s\S]{0,120}?\bvoid\s+\w+\s*\([^)]*\))\s*\{'
+      replacement: '\1 throws Exception {'
 guardrails:
   require_public_top_level_type: true
   main_rules:
