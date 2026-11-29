@@ -46,11 +46,12 @@ class PolicyVerificationFacade:
             return
 
         local_types: dict[str, str] = {}
+        base_pkg = self.policy.default_base_package
         all_files = list(src_root.rglob("*.java"))
         for jf in all_files:
             text = jf.read_text(encoding="utf-8-sig")
             pkg_m = re.search(r"^\s*package\s+([\w.]+)\s*;", text, re.MULTILINE)
-            type_m = re.search(r"\bpublic\s+(?:final\s+|abstract\s+)?(?:class|interface|record|enum)\s+(\w+)", text)
+            type_m = re.search(r"\b(?:public\s+)?(?:final\s+|abstract\s+)?(?:class|interface|record|enum)\s+(\w+)", text)
             if pkg_m and type_m:
                 local_types[type_m.group(1)] = f"{pkg_m.group(1)}.{type_m.group(1)}"
 
@@ -72,7 +73,9 @@ class PolicyVerificationFacade:
             for h in hits:
                 text = h.get("chunk_text", "")
                 for key, fqn in re.findall(r"`([A-Za-z0-9_]+)`:\s*`import\s+([\w.]+);`", text):
-                    preferred[key] = fqn
+                    # Never accept intra-project package guesses from RAG; local_types is authoritative
+                    if not fqn.startswith(f"{base_pkg}."):
+                        preferred[key] = fqn
                 for call_prefix, stmt in re.findall(r"`([A-Za-z0-9_]+\()`:\s*`(import\s+static\s+[\w.*]+;)`", text):
                     static_imports[call_prefix] = stmt
 
@@ -100,7 +103,7 @@ class PolicyVerificationFacade:
             valid_local_stmts = {f"import {fqn};" for fqn in local_types.values()}
             existing_imports = {
                 imp for imp in raw_imports
-                if not any(imp.endswith(f".{sym};") and imp not in valid_local_stmts for sym in local_types)
+                if not (imp.startswith(f"import {base_pkg}.") and imp not in valid_local_stmts)
             }
             stripped_bad = len(existing_imports) < len(raw_imports)
 

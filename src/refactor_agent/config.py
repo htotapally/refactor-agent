@@ -1,4 +1,4 @@
-# src/refactor_agent/config.py
+﻿# src/refactor_agent/config.py
 from pathlib import Path
 import yaml
 from pydantic_settings import BaseSettings
@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     edge_ollama_host: str = "http://192.168.1.171:11434"
     heavy_model: str = "ollama/qwen2.5-coder:7b"
     heavy_ollama_host: str = "http://192.168.1.172:11434"
+    frontier_model: str = "groq/openai/gpt-oss-120b"
 
     memory_api_base: str = "http://localhost:8080/api"
     registry_url: str = "http://localhost:8090"

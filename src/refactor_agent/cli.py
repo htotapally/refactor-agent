@@ -2,7 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import typer
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from .agent import RefactorAgent
 from .config import load_policy, settings
 from .llm_router import TieredLLMRouter
@@ -20,6 +20,7 @@ async def _run_pipeline(
     start_step: int,
     replan: bool,
     use_rag: bool,
+    bootstrap_frontier: bool,
 ) -> dict:
     policy = load_policy(policy_path)
     router = TieredLLMRouter()
@@ -34,6 +35,7 @@ async def _run_pipeline(
             start_step=start_step,
             replan=replan,
             use_rag=use_rag,
+            bootstrap_frontier=bootstrap_frontier,
         )
         return result.model_dump()
     finally:
@@ -41,7 +43,7 @@ async def _run_pipeline(
         await memory.close()
 
 @asynccontextmanager
-async def mcp_lifespan(server: FastMCP):
+async def mcp_lifespan(server: MCPServer):
     try:
         await publish_to_registry()
         typer.echo(f"[REGISTRY] Published refactor-agent to {settings.registry_url}/v0/publish")
@@ -49,10 +51,9 @@ async def mcp_lifespan(server: FastMCP):
         typer.echo(f"[REGISTRY] Warning: failed to register at {settings.registry_url}: {exc}", err=True)
     yield
 
-mcp = FastMCP(
+mcp = MCPServer(
     "refactor-agent",
-    host=settings.mcp_host,
-    port=settings.mcp_port,
+    version="0.1.0",
     lifespan=mcp_lifespan,
 )
 
@@ -65,10 +66,11 @@ async def refactor_repository(
     start_step: int = 1,
     replan: bool = False,
     use_rag: bool = True,
+    bootstrap_frontier: bool = False,
 ) -> str:
     """
     Executes a multi-step, gate-verified architectural refactoring on a target repository
-    using tiered LLMs (Bifrost Edge/Heavy) and Milvus RAG/Episodic Memory.
+    using tiered LLMs (Bifrost Edge/Heavy/Frontier) and Milvus RAG/Episodic Memory.
     """
     result = await _run_pipeline(
         repo=repo_path,
@@ -78,6 +80,7 @@ async def refactor_repository(
         start_step=start_step,
         replan=replan,
         use_rag=use_rag,
+        bootstrap_frontier=bootstrap_frontier,
     )
     return str(result)
 
@@ -90,6 +93,11 @@ def cli_run(
     start_step: int = typer.Option(1, "--start-step"),
     replan: bool = typer.Option(False, "--replan"),
     no_rag: bool = typer.Option(False, "--no-rag"),
+    bootstrap_frontier: bool = typer.Option(
+        False,
+        "--bootstrap-frontier",
+        help="Use Gemini Frontier once to extract repo rules/imports into Milvus and build the plan, then run local-first.",
+    ),
 ):
     """Run the phased refactoring pipeline directly via CLI."""
     result = asyncio.run(
@@ -101,6 +109,7 @@ def cli_run(
             start_step=start_step,
             replan=replan,
             use_rag=not no_rag,
+            bootstrap_frontier=bootstrap_frontier,
         )
     )
     typer.echo(result)
@@ -112,10 +121,8 @@ def cli_serve(
     host: str = typer.Option(settings.mcp_host, "--host"),
     port: int = typer.Option(settings.mcp_port, "--port"),
 ):
-    """Start the FastMCP SSE server on :8095/sse and publish to the Official MCP Registry."""
-    mcp.settings.host = host
-    mcp.settings.port = port
-    mcp.run(transport="sse")
+    """Start the MCP SSE server on :8095/sse and publish to the Official MCP Registry."""
+    mcp.run(transport="sse", host=host, port=port, sse_path="/sse")
 
 if __name__ == "__main__":
     app()

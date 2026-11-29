@@ -13,8 +13,14 @@ index_targets:
 planner_prompt_template: |
   You are a principal Java 21 / Spring Boot 3.5 architect.
   Goal: {goal}
-  Inspect the conventions and target source files below and create a step-by-step refactoring plan in pure JSON array format.
-  Decompose legacy coupled classes cleanly (e.g., Step 1: domain DTOs/exceptions [gate: compile], Step 2: repository interface & JDBC adapter [gate: compile], Step 3: resilient service [gate: compile], Step 4: thin legacy facade [gate: compile], Step 5: JUnit 5 + Mockito unit tests [gate: test]).
+  Inspect the conventions and target source files below and create a 5-step refactoring plan in pure JSON array format:
+  - Step 1 (gate: compile): MUST create BOTH the pure domain DTO record (e.g. domain/OrderSummary.java with NO methods, NO ResultSet, and NO java.sql imports) AND the custom unchecked domain exception (e.g. domain/OrderPersistenceException.java extending RuntimeException with (String) and (String, Throwable) constructors).
+  - Step 2 (gate: compile): plain repository interface (do NOT extend JpaRepository) and NamedParameterJdbcTemplate @Repository implementation (put ResultSet/RowMapper mapping here).
+  - Step 3 (gate: compile): @Service class using constructor injection, @Retryable(retryFor = TransientDataAccessException.class), rethrowing TransientDataAccessException and wrapping non-transient DataAccessException into the Step 1 domain exception.
+  - Step 4 (gate: compile): MUST overwrite the existing target legacy class in-place as a thin @Service facade using constructor injection of the new Step 3 @Service (do NOT create a separate facade package or leave legacy JDBC, field-injection, or System.out code in the original legacy class).
+  - Step 5 (gate: test): ONLY create JUnit 5 + Mockito unit tests for the new @Service class (e.g. test/service/OrderServiceTest.java with @ExtendWith(MockitoExtension.class)); do NOT write Jdbc*RepositoryTest classes.
+  Keep each file's instruction concise (1-2 sentences) and output ONLY raw JSON with no markdown fences or commentary.
+
   Use repository-relative file paths starting with src/main/java/ or src/test/java/.
 
   Conventions:
@@ -45,6 +51,8 @@ java_post_processors:
       replacement: "new QueryTimeoutException("
     - pattern: "\\bnew\\s+DataAccessException\\s*\\("
       replacement: "new DataRetrievalFailureException("
+    - pattern: "\\s*MockitoAnnotations\\.openMocks\\s*\\(\\s*this\\s*\\)\\s*;?"
+      replacement: ""
 
 guardrails:
   require_public_top_level_type: true
@@ -53,16 +61,41 @@ guardrails:
       pattern: "@(?:Autowired|Value|Inject)\\b\\s+(?:private|protected|public)?\\s*(?:final\\s+)?[\\w<>.,\\s]+\\s+\\w+\\s*;"
       must_match: false
       message: "Field injection forbidden: remove @Autowired/@Value/@Inject from fields and use constructor injection with 'private final' fields!"
+    - id: "pure-domain-model"
+      when_contains: "package com.example.demo.domain"
+      pattern: "\\b(?:ResultSet|SQLException|DataSource|JdbcTemplate)\\b|java\\.sql\\."
+      must_match: false
+      message: "Domain classes/records must be pure DTOs/exceptions with NO java.sql.ResultSet, SQLException, or JDBC methods. Move any ResultSet mapping into JdbcOrderRepository!"      
     - id: "domain-exception-constructors"
       when_contains: "extends RuntimeException"
       must_also_contain: ["Throwable"]
       message: "Domain exception must define BOTH (String message) and (String message, Throwable cause) constructors!"
+    - id: "no-spring-data-jpa"
+      pattern: "org\\.springframework\\.data\\.jpa|JpaRepository"
+      must_match: false
+      message: "Do NOT use Spring Data JPA or JpaRepository (not in pom.xml). Define a plain Java interface for the repository and implement it with NamedParameterJdbcTemplate / JdbcTemplate!"
+    - id: "no-checked-sqlexception-in-repo"
+      when_contains: "package com.example.demo.repository"
+      pattern: "\\bSQLException\\b"
+      must_match: false
+      message: "Repository interfaces and NamedParameterJdbcTemplate implementations must NOT declare 'throws SQLException'; Spring JDBC throws unchecked DataAccessException."
     - id: "service-resilience"
       when_contains: "@Service"
       when_regex: "\\b\\w+Repository\\b"
       must_also_contain: ["DataAccessException", "TransientDataAccessException", "@Retryable"]
       ordered_substrings: ["catch (TransientDataAccessException", "catch (DataAccessException"]
-      message: "Service using a Repository must annotate method with @Retryable(retryFor = TransientDataAccessException.class), catch & rethrow TransientDataAccessException BEFORE catching general DataAccessException!"
+      message: |
+        Service using a Repository MUST NOT define its own local exception class. Import the existing domain *Exception class from com.example.demo.domain and use this exact structure:
+        @Retryable(retryFor = TransientDataAccessException.class, maxAttempts = 3, backoff = @Backoff(delay = 100))
+        public ... method(...) {
+            try {
+                return repository.method(...);
+            } catch (TransientDataAccessException e) {
+                throw e;
+            } catch (DataAccessException e) {
+                throw new OrderPersistenceException("Failed to query repository", e);
+            }
+        }
   test_rules:
     - id: "require-mockito-extension"
       when_contains: "@Mock"
@@ -80,3 +113,8 @@ guardrails:
       pattern: "@Mock\\s+private\\s+Jdbc\\w+Repository\\b"
       must_match: false
       message: "Concrete repository mock: mock the repository interface, NOT Jdbc*Repository!"
+    - id: "test-methods-throws-exception"
+      when_contains: "@Test"
+      pattern: "@Test[\\s\\S]{0,120}?void\\s+\\w+\\([^)]*\\)\\s*\\{"
+      must_match: false
+      message: "Every @Test method MUST declare 'throws Exception' (e.g. void shouldReturnOrders() throws Exception {) so checked exceptions never break test compilation."

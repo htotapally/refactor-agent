@@ -1,4 +1,4 @@
-# src/refactor_agent/memory_client.py
+﻿# src/refactor_agent/memory_client.py
 import hashlib
 import json
 import urllib.parse
@@ -16,8 +16,10 @@ class MemoryClient:
         state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
         updated = False
 
+        policy_dir = Path(__file__).resolve().parents[2] / "policies"
         for rel in index_targets:
-            p = repo_path / rel
+            agent_asset = policy_dir / Path(rel).name
+            p = agent_asset if agent_asset.exists() else (repo_path / rel)
             if not p.exists():
                 continue
             content = p.read_text(encoding="utf-8-sig")
