@@ -1,0 +1,28 @@
+﻿services:
+  refactor-agent:
+    build: .
+    container_name: refactor-agent
+    ports:
+      - "8095:8095"
+    environment:
+      - MCP_HOST=0.0.0.0
+      - MCP_PORT=8095
+      - BIFROST_URL=http://mcp-bifrost-gateway:8080/v1/chat/completions
+      - MEMORY_API_BASE=http://mcp-demo:8080/api
+      - REGISTRY_URL=http://mcp-registry:8080
+      - MCP_ADVERTISE_URL=http://refactor-agent:8095/sse
+    volumes:
+      - C:/Users/htota/mcp:/workspaces
+      - ~/.m2:/root/.m2
+    networks:
+      - mcp_default
+      - mcp-registry_default
+      - aiops-governance-orchestrator_default
+
+networks:
+  mcp_default:
+    external: true
+  mcp-registry_default:
+    external: true
+  aiops-governance-orchestrator_default:
+    external: true

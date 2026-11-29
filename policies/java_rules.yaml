@@ -1,4 +1,4 @@
-policy_name: "java-spring-layered-refactor"
+﻿policy_name: "java-spring-layered-refactor"
 language: "java"
 source_roots: ["src/main/java", "src/test/java"]
 default_base_package: "com.example.demo"
@@ -34,7 +34,7 @@ planner_prompt_template: |
 
 build:
   windows_cmd: ["cmd", "/c", "mvnw.cmd"]
-  unix_cmd: ["./mvnw"]
+  unix_cmd: ["mvn"]
   gates:
     compile: ["test-compile"]
     test: ["test"]
