@@ -4,13 +4,14 @@ from contextlib import asynccontextmanager
 import typer
 from mcp.server.mcpserver import MCPServer
 from .agent import RefactorAgent
+from .agents.contracts import KnowledgeQuery, VerificationRequest
 from .config import load_policy, settings
 from .llm_router import TieredLLMRouter
 from .memory_client import MemoryClient
 from .registry import publish_to_registry
-from .verification import PolicyVerificationFacade
 
-app = typer.Typer(help="Standalone Phased Refactoring CLI & MCP SSE Server")
+app = typer.Typer(help="Standalone Phased Refactoring CLI & Multi-Agent MCP SSE Server")
+
 
 async def _run_pipeline(
     repo: str,
@@ -25,9 +26,8 @@ async def _run_pipeline(
     policy = load_policy(policy_path)
     router = TieredLLMRouter()
     memory = MemoryClient()
-    verifier = PolicyVerificationFacade(policy=policy, memory=memory)
     try:
-        agent = RefactorAgent(policy=policy, verifier=verifier, router=router, memory=memory)
+        agent = RefactorAgent(policy=policy, router=router, memory=memory)
         result = await agent.run(
             repo_dir=repo,
             goal=goal,
@@ -42,6 +42,7 @@ async def _run_pipeline(
         await router.close()
         await memory.close()
 
+
 @asynccontextmanager
 async def mcp_lifespan(server: MCPServer):
     try:
@@ -51,11 +52,13 @@ async def mcp_lifespan(server: MCPServer):
         typer.echo(f"[REGISTRY] Warning: failed to register at {settings.registry_url}: {exc}", err=True)
     yield
 
+
 mcp = MCPServer(
     "refactor-agent",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=mcp_lifespan,
 )
+
 
 @mcp.tool(name="refactor_repository")
 async def refactor_repository(
@@ -69,8 +72,8 @@ async def refactor_repository(
     bootstrap_frontier: bool = False,
 ) -> str:
     """
-    Executes a multi-step, gate-verified architectural refactoring on a target repository
-    using tiered LLMs (Bifrost Edge/Heavy/Frontier) and Milvus RAG/Episodic Memory.
+    Executes the full 7-agent sequential refactoring pipeline on a target repository
+    using tiered LLMs (Bifrost Edge/Heavy/Frontier), DynamicPolicyStore, and Milvus RAG/Memory.
     """
     result = await _run_pipeline(
         repo=repo_path,
@@ -84,6 +87,92 @@ async def refactor_repository(
     )
     return str(result)
 
+
+@mcp.tool(name="scout_repository")
+async def scout_repository(
+    repo_path: str,
+    goal: str,
+    policy_path: str = settings.default_policy_path,
+    bootstrap_frontier: bool = False,
+    use_rag: bool = True,
+) -> str:
+    """Runs RepoScoutAgent + KnowledgeCuratorAgent to discover conventions, base package, and index workspace."""
+    policy = load_policy(policy_path)
+    router = TieredLLMRouter()
+    memory = MemoryClient()
+    try:
+        agent = RefactorAgent(policy=policy, router=router, memory=memory)
+        if use_rag:
+            await agent.coordinator.curator.bootstrap_policy_store()
+        report = await agent.coordinator.scout.run(
+            repo_dir=repo_path,
+            goal=goal,
+            bootstrap_frontier=bootstrap_frontier,
+            use_rag=use_rag,
+        )
+        return report.model_dump_json(indent=2)
+    finally:
+        await router.close()
+        await memory.close()
+
+
+@mcp.tool(name="verify_repository")
+async def verify_repository(
+    repo_path: str,
+    targets: list[str],
+    gate: str = "test",
+    policy_path: str = settings.default_policy_path,
+    use_rag: bool = True,
+) -> str:
+    """Runs BuildVerificationAgent standalone (auto-healing, dynamic policy guardrails, and build/test gates)."""
+    policy = load_policy(policy_path)
+    router = TieredLLMRouter()
+    memory = MemoryClient()
+    try:
+        agent = RefactorAgent(policy=policy, router=router, memory=memory)
+        report = await agent.coordinator.verifier_agent.run(
+            VerificationRequest(
+                domain_pack=policy.language,
+                repo_dir=repo_path,
+                targets=targets,
+                gate=gate,
+                use_rag=use_rag,
+            )
+        )
+        return report.model_dump_json(indent=2)
+    finally:
+        await router.close()
+        await memory.close()
+
+
+@mcp.tool(name="query_knowledge_base")
+async def query_knowledge_base(
+    repo_path: str,
+    query: str,
+    error_context: str = "",
+    policy_path: str = settings.default_policy_path,
+) -> str:
+    """Runs KnowledgeRetrieverAgent across projects to fetch active dynamic policy rules, RAG chunks, and fix hints."""
+    policy = load_policy(policy_path)
+    router = TieredLLMRouter()
+    memory = MemoryClient()
+    try:
+        agent = RefactorAgent(policy=policy, router=router, memory=memory)
+        res = await agent.coordinator.retriever.retrieve(
+            KnowledgeQuery(
+                domain_pack=policy.language,
+                repo_dir=repo_path,
+                query=query,
+                include_episodic_hints=bool(error_context),
+                error_context=error_context,
+            )
+        )
+        return res.model_dump_json(indent=2)
+    finally:
+        await router.close()
+        await memory.close()
+
+
 @app.command("run")
 def cli_run(
     repo: str = typer.Option(..., "--repo", "-r", help="Target repository path"),
@@ -96,7 +185,7 @@ def cli_run(
     bootstrap_frontier: bool = typer.Option(
         False,
         "--bootstrap-frontier",
-        help="Use Gemini Frontier once to extract repo rules/imports into Milvus and build the plan, then run local-first.",
+        help="Use Frontier once to extract repo rules/imports into Milvus and build the plan, then run local-first.",
     ),
 ):
     """Run the phased refactoring pipeline directly via CLI."""
@@ -116,6 +205,7 @@ def cli_run(
     if not result["success"]:
         raise typer.Exit(code=1)
 
+
 @app.command("serve")
 def cli_serve(
     host: str = typer.Option(settings.mcp_host, "--host"),
@@ -123,6 +213,7 @@ def cli_serve(
 ):
     """Start the MCP SSE server on :8095/sse and publish to the Official MCP Registry."""
     mcp.run(transport="sse", host=host, port=port, sse_path="/sse")
+
 
 if __name__ == "__main__":
     app()

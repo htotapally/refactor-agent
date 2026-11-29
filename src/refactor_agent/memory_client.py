@@ -104,3 +104,34 @@ class MemoryClient:
 
     async def close(self) -> None:
         await self.client.aclose()
+
+    async def upsert_policy_rule(self, rule_key: str, rule_doc: str) -> bool:
+        try:
+            resp = await self.client.post(
+                f"{self.base}/rag/ingest-text",
+                json={
+                    "collectionName": "policy_rules",
+                    "sourceFile": rule_key,
+                    "content": rule_doc,
+                },
+            )
+            resp.raise_for_status()
+            return True
+        except Exception:
+            return False
+
+    async def search_policy_rules(self, query: str, top_k: int = 15) -> list[dict]:
+        try:
+            resp = await self.client.post(
+                f"{self.base}/rag/search",
+                json={
+                    "query": query,
+                    "collectionName": "policy_rules",
+                    "topK": top_k,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []

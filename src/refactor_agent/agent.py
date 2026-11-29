@@ -2,22 +2,18 @@ from .agents import SequentialRefactorCoordinator
 from .llm_router import TieredLLMRouter
 from .memory_client import MemoryClient
 from .models import RefactorPolicy, RefactorResult
-from .verification import VerificationFacade
-
 
 class RefactorAgent:
-    """Backwards-compatible facade delegating to the 4-stage sequential agent pipeline."""
+    """Backwards-compatible facade delegating to the 7-agent pipeline."""
 
     def __init__(
         self,
         policy: RefactorPolicy,
-        verifier: VerificationFacade,
         router: TieredLLMRouter,
         memory: MemoryClient,
     ):
         self.coordinator = SequentialRefactorCoordinator(
             policy=policy,
-            verifier=verifier,
             router=router,
             memory=memory,
         )

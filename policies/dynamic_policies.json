@@ -1,0 +1,274 @@
+{
+  "java:main_rules:domain-exception-constructors": {
+    "rule_id": "domain-exception-constructors",
+    "domain_pack": "java",
+    "target_scope": "main_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "domain-exception-constructors",
+      "pattern": null,
+      "must_match": false,
+      "when_contains": "extends RuntimeException",
+      "when_regex": null,
+      "must_also_contain": [
+        "Throwable"
+      ],
+      "ordered_substrings": [],
+      "message": "Domain exception must define BOTH (String message) and (String message, Throwable cause) constructors!"
+    },
+    "description": "Domain exception must define BOTH (String message) and (String message, Throwable cause) constructors!",
+    "content_hash": "02302a03c2cd78de"
+  },
+  "java:main_rules:no-checked-sqlexception-in-repo": {
+    "rule_id": "no-checked-sqlexception-in-repo",
+    "domain_pack": "java",
+    "target_scope": "main_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "no-checked-sqlexception-in-repo",
+      "pattern": "\\bSQLException\\b",
+      "must_match": false,
+      "when_contains": "package com.example.demo.repository",
+      "when_regex": null,
+      "must_also_contain": [],
+      "ordered_substrings": [],
+      "message": "Repository interfaces and NamedParameterJdbcTemplate implementations must NOT declare 'throws SQLException'; Spring JDBC throws unchecked DataAccessException."
+    },
+    "description": "Repository interfaces and NamedParameterJdbcTemplate implementations must NOT declare 'throws SQLException'; Spring JDBC throws unchecked DataAccessException.",
+    "content_hash": "c0906555a1b7276a"
+  },
+  "java:main_rules:no-field-injection": {
+    "rule_id": "no-field-injection",
+    "domain_pack": "java",
+    "target_scope": "main_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "no-field-injection",
+      "pattern": "@(?:Autowired|Value|Inject)\\b\\s+(?:private|protected|public)?\\s*(?:final\\s+)?[\\w<>.,\\s]+\\s+\\w+\\s*;",
+      "must_match": false,
+      "when_contains": null,
+      "when_regex": null,
+      "must_also_contain": [],
+      "ordered_substrings": [],
+      "message": "Field injection forbidden: remove @Autowired/@Value/@Inject from fields and use constructor injection with 'private final' fields!"
+    },
+    "description": "Field injection forbidden: remove @Autowired/@Value/@Inject from fields and use constructor injection with 'private final' fields!",
+    "content_hash": "f563df2d463c57bc"
+  },
+  "java:main_rules:no-spring-data-jpa": {
+    "rule_id": "no-spring-data-jpa",
+    "domain_pack": "java",
+    "target_scope": "main_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "no-spring-data-jpa",
+      "pattern": "org\\.springframework\\.data\\.jpa|JpaRepository",
+      "must_match": false,
+      "when_contains": null,
+      "when_regex": null,
+      "must_also_contain": [],
+      "ordered_substrings": [],
+      "message": "Do NOT use Spring Data JPA or JpaRepository (not in pom.xml). Define a plain Java interface for the repository and implement it with NamedParameterJdbcTemplate / JdbcTemplate!"
+    },
+    "description": "Do NOT use Spring Data JPA or JpaRepository (not in pom.xml). Define a plain Java interface for the repository and implement it with NamedParameterJdbcTemplate / JdbcTemplate!",
+    "content_hash": "fd13e6c71963cb40"
+  },
+  "java:main_rules:pure-domain-model": {
+    "rule_id": "pure-domain-model",
+    "domain_pack": "java",
+    "target_scope": "main_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "pure-domain-model",
+      "pattern": "\\b(?:ResultSet|SQLException|DataSource|JdbcTemplate)\\b|java\\.sql\\.",
+      "must_match": false,
+      "when_contains": "package com.example.demo.domain",
+      "when_regex": null,
+      "must_also_contain": [],
+      "ordered_substrings": [],
+      "message": "Domain classes/records must be pure DTOs/exceptions with NO java.sql.ResultSet, SQLException, or JDBC methods. Move any ResultSet mapping into JdbcOrderRepository!"
+    },
+    "description": "Domain classes/records must be pure DTOs/exceptions with NO java.sql.ResultSet, SQLException, or JDBC methods. Move any ResultSet mapping into JdbcOrderRepository!",
+    "content_hash": "bff8a78fa0126acf"
+  },
+  "java:main_rules:service-resilience": {
+    "rule_id": "service-resilience",
+    "domain_pack": "java",
+    "target_scope": "main_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "service-resilience",
+      "pattern": null,
+      "must_match": false,
+      "when_contains": "@Service",
+      "when_regex": "\\b\\w+Repository\\b",
+      "must_also_contain": [
+        "DataAccessException",
+        "TransientDataAccessException",
+        "@Retryable"
+      ],
+      "ordered_substrings": [
+        "catch (TransientDataAccessException",
+        "catch (DataAccessException"
+      ],
+      "message": "Service using a Repository MUST NOT define its own local exception class. Import the existing domain *Exception class from com.example.demo.domain and use this exact structure:\n@Retryable(retryFor = TransientDataAccessException.class, maxAttempts = 3, backoff = @Backoff(delay = 100))\npublic ... method(...) {\n    try {\n        return repository.method(...);\n    } catch (TransientDataAccessException e) {\n        throw e;\n    } catch (DataAccessException e) {\n        throw new OrderPersistenceException(\"Failed to query repository\", e);\n    }\n}\n"
+    },
+    "description": "Service using a Repository MUST NOT define its own local exception class. Import the existing domain *Exception class from com.example.demo.domain and use this exact structure:\n@Retryable(retryFor = TransientDataAccessException.class, maxAttempts = 3, backoff = @Backoff(delay = 100))\npublic ... method(...) {\n    try {\n        return repository.method(...);\n    } catch (TransientDataAccessException e) {\n        throw e;\n    } catch (DataAccessException e) {\n        throw new OrderPersistenceException(\"Failed to query repository\", e);\n    }\n}\n",
+    "content_hash": "7ff54673e4591775"
+  },
+  "java:test_replacements:test-replacement-0": {
+    "rule_id": "test-replacement-0",
+    "domain_pack": "java",
+    "target_scope": "test_replacements",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "pattern": "\\bnew\\s+TransientDataAccessException\\s*\\(",
+      "replacement": "new QueryTimeoutException("
+    },
+    "description": "Auto-replace \\bnew\\s+TransientDataAccessException\\s*\\( -> new QueryTimeoutException(",
+    "content_hash": "307c6ef7623b8720"
+  },
+  "java:test_replacements:test-replacement-1": {
+    "rule_id": "test-replacement-1",
+    "domain_pack": "java",
+    "target_scope": "test_replacements",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "pattern": "\\bnew\\s+DataAccessException\\s*\\(",
+      "replacement": "new DataRetrievalFailureException("
+    },
+    "description": "Auto-replace \\bnew\\s+DataAccessException\\s*\\( -> new DataRetrievalFailureException(",
+    "content_hash": "d5546f67b7b1ea99"
+  },
+  "java:test_replacements:test-replacement-2": {
+    "rule_id": "test-replacement-2",
+    "domain_pack": "java",
+    "target_scope": "test_replacements",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "pattern": "\\s*MockitoAnnotations\\.openMocks\\s*\\(\\s*this\\s*\\)\\s*;?",
+      "replacement": ""
+    },
+    "description": "Auto-replace \\s*MockitoAnnotations\\.openMocks\\s*\\(\\s*this\\s*\\)\\s*;? -> ",
+    "content_hash": "202270e8304800ac"
+  },
+  "java:test_replacements:test-replacement-3": {
+    "rule_id": "test-replacement-3",
+    "domain_pack": "java",
+    "target_scope": "test_replacements",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "pattern": "(@Test\\b[\\s\\S]{0,120}?\\bvoid\\s+\\w+\\s*\\([^)]*\\))\\s*\\{",
+      "replacement": "\\1 throws Exception {"
+    },
+    "description": "Auto-replace (@Test\\b[\\s\\S]{0,120}?\\bvoid\\s+\\w+\\s*\\([^)]*\\))\\s*\\{ -> \\1 throws Exception {",
+    "content_hash": "ccf4826068af7062"
+  },
+  "java:test_rules:mock-interface-not-jdbc": {
+    "rule_id": "mock-interface-not-jdbc",
+    "domain_pack": "java",
+    "target_scope": "test_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "mock-interface-not-jdbc",
+      "pattern": "@Mock\\s+private\\s+Jdbc\\w+Repository\\b",
+      "must_match": false,
+      "when_contains": null,
+      "when_regex": null,
+      "must_also_contain": [],
+      "ordered_substrings": [],
+      "message": "Concrete repository mock: mock the repository interface, NOT Jdbc*Repository!"
+    },
+    "description": "Concrete repository mock: mock the repository interface, NOT Jdbc*Repository!",
+    "content_hash": "2efaeab2aa061688"
+  },
+  "java:test_rules:no-method-return-getmessage": {
+    "rule_id": "no-method-return-getmessage",
+    "domain_pack": "java",
+    "target_scope": "test_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "no-method-return-getmessage",
+      "pattern": "\\w+\\.\\w+\\([^)]*\\)\\.(?:getMessage|getCause)\\(\\)",
+      "must_match": false,
+      "when_contains": null,
+      "when_regex": null,
+      "must_also_contain": [],
+      "ordered_substrings": [],
+      "message": "Invalid assertion: capture exception with assertThrows(...) first before calling .getMessage() or .getCause()!"
+    },
+    "description": "Invalid assertion: capture exception with assertThrows(...) first before calling .getMessage() or .getCause()!",
+    "content_hash": "c80164f4dde84430"
+  },
+  "java:test_rules:no-open-mocks": {
+    "rule_id": "no-open-mocks",
+    "domain_pack": "java",
+    "target_scope": "test_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "no-open-mocks",
+      "pattern": "MockitoAnnotations\\.openMocks",
+      "must_match": false,
+      "when_contains": null,
+      "when_regex": null,
+      "must_also_contain": [],
+      "ordered_substrings": [],
+      "message": "Double-mock bug: remove MockitoAnnotations.openMocks(this) and @BeforeEach when using @ExtendWith(MockitoExtension.class)!"
+    },
+    "description": "Double-mock bug: remove MockitoAnnotations.openMocks(this) and @BeforeEach when using @ExtendWith(MockitoExtension.class)!",
+    "content_hash": "db3ba6f2540b1d6f"
+  },
+  "java:test_rules:require-mockito-extension": {
+    "rule_id": "require-mockito-extension",
+    "domain_pack": "java",
+    "target_scope": "test_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "require-mockito-extension",
+      "pattern": null,
+      "must_match": false,
+      "when_contains": "@Mock",
+      "when_regex": null,
+      "must_also_contain": [
+        "MockitoExtension.class"
+      ],
+      "ordered_substrings": [],
+      "message": "Missing JUnit 5 Mockito extension: annotate the test class with @ExtendWith(MockitoExtension.class)!"
+    },
+    "description": "Missing JUnit 5 Mockito extension: annotate the test class with @ExtendWith(MockitoExtension.class)!",
+    "content_hash": "d559b9f70e8374aa"
+  },
+  "java:test_rules:test-methods-throws-exception": {
+    "rule_id": "test-methods-throws-exception",
+    "domain_pack": "java",
+    "target_scope": "test_rules",
+    "source": "static",
+    "active": true,
+    "rule_payload": {
+      "id": "test-methods-throws-exception",
+      "pattern": "@Test[\\s\\S]{0,120}?void\\s+\\w+\\([^)]*\\)\\s*\\{",
+      "must_match": false,
+      "when_contains": "@Test",
+      "when_regex": null,
+      "must_also_contain": [],
+      "ordered_substrings": [],
+      "message": "Every @Test method MUST declare 'throws Exception' (e.g. void shouldReturnOrders() throws Exception {) so checked exceptions never break test compilation."
+    },
+    "description": "Every @Test method MUST declare 'throws Exception' (e.g. void shouldReturnOrders() throws Exception {) so checked exceptions never break test compilation.",
+    "content_hash": "4b247649b6d3fc21"
+  }
+}

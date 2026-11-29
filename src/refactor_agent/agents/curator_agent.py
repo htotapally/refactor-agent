@@ -1,7 +1,9 @@
 import hashlib
+import json
 from pathlib import Path
 from ..memory_client import MemoryClient
 from ..models import RefactorPolicy
+from ..policy_store import DynamicPolicyEntry, DynamicPolicyStore
 from .contracts import CurationResult, LearningArtifact
 
 
@@ -10,9 +12,13 @@ class KnowledgeCuratorAgent:
 
     name = "knowledge-curator-agent"
 
-    def __init__(self, policy: RefactorPolicy, memory: MemoryClient):
+    def __init__(self, policy: RefactorPolicy, memory: MemoryClient, policy_store: DynamicPolicyStore):
         self.policy = policy
         self.memory = memory
+        self.policy_store = policy_store
+
+    async def bootstrap_policy_store(self) -> int:
+        return await self.policy_store.seed_from_yaml_policy(self.policy, domain_pack=self.policy.language)
 
     async def index_workspace(self, repo_dir: str, extra_targets: list[str] | None = None) -> list[str]:
         repo_path = Path(repo_dir).resolve()
@@ -33,7 +39,6 @@ class KnowledgeCuratorAgent:
         ).hexdigest()[:12]
 
         if artifact.category == "episodic_fix":
-            # Check if an identical/near-identical hint already exists before writing
             existing_hint = await self.memory.search_memory(artifact.trigger_signature)
             if existing_hint and artifact.rule_or_lesson[:120] in existing_hint:
                 return CurationResult(
@@ -45,27 +50,28 @@ class KnowledgeCuratorAgent:
             print(f"[CURATOR][EPISODIC] Committed lesson {fingerprint} ({artifact.domain_pack})", flush=True)
             return CurationResult(accepted=True, reason="Committed episodic fix to Milvus.", artifact_id=fingerprint)
 
-        if artifact.category in ("promoted_guardrail", "discovered_rule"):
+        if artifact.category == "promoted_guardrail":
+            entry = DynamicPolicyEntry(**json.loads(artifact.rule_or_lesson))
+            promoted = await self.policy_store.promote_learned_rule(entry)
+            if not promoted:
+                return CurationResult(
+                    accepted=False,
+                    reason="Guardrail already exists or failed validation.",
+                    artifact_id=fingerprint,
+                )
+            return CurationResult(
+                accepted=True,
+                reason=f"Promoted rule '{entry.rule_id}' into Dynamic Policy Store + Milvus.",
+                artifact_id=entry.rule_id,
+            )
+
+        if artifact.category == "discovered_rule":
             policy_dir = Path(__file__).resolve().parents[3] / "policies"
             policy_dir.mkdir(parents=True, exist_ok=True)
             learned_file = policy_dir / "DISCOVERED_RULES.md"
-            existing = learned_file.read_text(encoding="utf-8") if learned_file.exists() else "# Discovered Rules\n"
-
-            clean_rule = artifact.rule_or_lesson.lstrip("- ").strip()
-            if clean_rule in existing:
-                return CurationResult(
-                    accepted=False,
-                    reason="Guardrail already exists in policy store.",
-                    artifact_id=fingerprint,
-                )
-
-            if artifact.category == "discovered_rule":
-                learned_file.write_text(clean_rule + "\n", encoding="utf-8")
-            else:
-                learned_file.write_text(existing.rstrip() + f"\n- {clean_rule}\n", encoding="utf-8")
-
+            clean_rule = artifact.rule_or_lesson.strip()
+            learned_file.write_text(clean_rule + "\n", encoding="utf-8")
             await self.memory.ensure_workspace_indexed(repo_path, ["DISCOVERED_RULES.md"])
-            print(f"[CURATOR][RULE-PROMOTED] Persisted & indexed rule {fingerprint}: {clean_rule[:100]}", flush=True)
-            return CurationResult(accepted=True, reason="Persisted rule and re-indexed Milvus.", artifact_id=fingerprint)
+            return CurationResult(accepted=True, reason="Saved discovered rules and indexed Milvus.", artifact_id=fingerprint)
 
         return CurationResult(accepted=False, reason=f"Unknown learning category: {artifact.category}")
