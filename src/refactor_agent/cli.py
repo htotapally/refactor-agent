@@ -2,6 +2,8 @@
 import asyncio
 from contextlib import asynccontextmanager
 import typer
+import uvicorn
+from .a2a_server import create_a2a_routes
 from mcp.server.mcpserver import MCPServer
 from .agent import RefactorAgent
 from .agents.contracts import KnowledgeQuery, VerificationRequest
@@ -205,14 +207,15 @@ def cli_run(
     if not result["success"]:
         raise typer.Exit(code=1)
 
-
 @app.command("serve")
 def cli_serve(
     host: str = typer.Option(settings.mcp_host, "--host"),
     port: int = typer.Option(settings.mcp_port, "--port"),
 ):
-    """Start the MCP SSE server on :8095/sse and publish to the Official MCP Registry."""
-    mcp.run(transport="sse", host=host, port=port, sse_path="/sse")
+    """Start unified MCP SSE (:8095/sse) + A2A (/.well-known/agent.json & /a2a) server."""
+    starlette_app = mcp.sse_app(sse_path="/sse")
+    starlette_app.routes.extend(create_a2a_routes(host=host, port=port))
+    uvicorn.run(starlette_app, host=host, port=port)
 
 
 if __name__ == "__main__":
