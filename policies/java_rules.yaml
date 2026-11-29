@@ -1,0 +1,82 @@
+policy_name: "java-spring-layered-refactor"
+language: "java"
+source_roots: ["src/main/java", "src/test/java"]
+default_base_package: "com.example.demo"
+ignore_files: ["DemoApplication.java", "ArchitectureGuardrailTest.java"]
+ignore_dirs: [".git", "target", "build", ".mvn", ".settings", "bin"]
+
+index_targets:
+  - "CONVENTIONS.md"
+  - "JAVA_IMPORTS.md"
+  - "src/test/java/com/example/demo/architecture/ArchitectureGuardrailTest.java"
+
+planner_prompt_template: |
+  You are a principal Java 21 / Spring Boot 3.5 architect.
+  Goal: {goal}
+  Inspect the conventions and target source files below and create a step-by-step refactoring plan in pure JSON array format.
+  Decompose legacy coupled classes cleanly (e.g., Step 1: domain DTOs/exceptions [gate: compile], Step 2: repository interface & JDBC adapter [gate: compile], Step 3: resilient service [gate: compile], Step 4: thin legacy facade [gate: compile], Step 5: JUnit 5 + Mockito unit tests [gate: test]).
+  Use repository-relative file paths starting with src/main/java/ or src/test/java/.
+
+  Conventions:
+  {conventions}
+
+  Candidate Target Source Files:
+  {candidate_sources}
+
+  Output ONLY a valid JSON array of objects with keys:
+  step (int), name (str), gate ("compile" | "test"), targets (list of file paths), instructions (dict mapping each target path to exact implementation instructions).
+
+build:
+  windows_cmd: ["cmd", "/c", "mvnw.cmd"]
+  unix_cmd: ["./mvnw"]
+  gates:
+    compile: ["test-compile"]
+    test: ["test"]
+  timeout_seconds: 240
+  error_markers: ["[ERROR]", "Violation", "ERROR", "cannot find symbol", "AssertionFailedError"]
+
+java_post_processors:
+  normalize_top_level_type: true
+  fix_imports_via_rag: true
+  strip_import_prefixes: ["net.sf.saxon."]
+  skip_import_fix_if_contains: ["DriverManager"]
+  test_replacements:
+    - pattern: "\\bnew\\s+TransientDataAccessException\\s*\\("
+      replacement: "new QueryTimeoutException("
+    - pattern: "\\bnew\\s+DataAccessException\\s*\\("
+      replacement: "new DataRetrievalFailureException("
+
+guardrails:
+  require_public_top_level_type: true
+  main_rules:
+    - id: "no-field-injection"
+      pattern: "@(?:Autowired|Value|Inject)\\b\\s+(?:private|protected|public)?\\s*(?:final\\s+)?[\\w<>.,\\s]+\\s+\\w+\\s*;"
+      must_match: false
+      message: "Field injection forbidden: remove @Autowired/@Value/@Inject from fields and use constructor injection with 'private final' fields!"
+    - id: "domain-exception-constructors"
+      when_contains: "extends RuntimeException"
+      must_also_contain: ["Throwable"]
+      message: "Domain exception must define BOTH (String message) and (String message, Throwable cause) constructors!"
+    - id: "service-resilience"
+      when_contains: "@Service"
+      when_regex: "\\b\\w+Repository\\b"
+      must_also_contain: ["DataAccessException", "TransientDataAccessException", "@Retryable"]
+      ordered_substrings: ["catch (TransientDataAccessException", "catch (DataAccessException"]
+      message: "Service using a Repository must annotate method with @Retryable(retryFor = TransientDataAccessException.class), catch & rethrow TransientDataAccessException BEFORE catching general DataAccessException!"
+  test_rules:
+    - id: "require-mockito-extension"
+      when_contains: "@Mock"
+      must_also_contain: ["MockitoExtension.class"]
+      message: "Missing JUnit 5 Mockito extension: annotate the test class with @ExtendWith(MockitoExtension.class)!"
+    - id: "no-open-mocks"
+      pattern: "MockitoAnnotations\\.openMocks"
+      must_match: false
+      message: "Double-mock bug: remove MockitoAnnotations.openMocks(this) and @BeforeEach when using @ExtendWith(MockitoExtension.class)!"
+    - id: "no-method-return-getmessage"
+      pattern: "\\w+\\.\\w+\\([^)]*\\)\\.(?:getMessage|getCause)\\(\\)"
+      must_match: false
+      message: "Invalid assertion: capture exception with assertThrows(...) first before calling .getMessage() or .getCause()!"
+    - id: "mock-interface-not-jdbc"
+      pattern: "@Mock\\s+private\\s+Jdbc\\w+Repository\\b"
+      must_match: false
+      message: "Concrete repository mock: mock the repository interface, NOT Jdbc*Repository!"

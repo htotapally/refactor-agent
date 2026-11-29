@@ -1,0 +1,234 @@
+# src/refactor_agent/agent.py
+import json
+import re
+from pathlib import Path
+from .llm_router import TieredLLMRouter
+from .memory_client import MemoryClient
+from .models import PlanStep, RefactorPolicy, RefactorResult
+from .verification import VerificationFacade
+
+class RefactorAgent:
+    def __init__(
+        self,
+        policy: RefactorPolicy,
+        verifier: VerificationFacade,
+        router: TieredLLMRouter,
+        memory: MemoryClient,
+    ):
+        self.policy = policy
+        self.verifier = verifier
+        self.router = router
+        self.memory = memory
+
+    def _discover_source_files(self, repo_path: Path) -> list[Path]:
+        found: list[Path] = []
+        for root_rel in self.policy.source_roots:
+            root = repo_path / root_rel
+            if not root.exists():
+                continue
+            for p in sorted(root.rglob("*")):
+                if any(part in self.policy.ignore_dirs for part in p.parts):
+                    continue
+                if p.is_file() and p.name not in self.policy.ignore_files:
+                    found.append(p)
+        return found
+
+    def _extract_code_block(self, raw: str) -> str:
+        lang = re.escape(self.policy.language)
+        m = re.search(rf"```{lang}\s*(.*?)```", raw, flags=re.DOTALL | re.IGNORECASE)
+        if m:
+            return m.group(1).strip() + "\n"
+        m = re.search(r"```\s*(.*?)```", raw, flags=re.DOTALL)
+        return (m.group(1).strip() + "\n") if m else ""
+
+    def _detect_base_package_path(self, repo_path: Path) -> str:
+        main_java = repo_path / "src/main/java"
+        if main_java.exists():
+            for jf in sorted(main_java.rglob("*.java")):
+                txt = jf.read_text(encoding="utf-8-sig")
+                m = re.search(r"^\s*package\s+([\w.]+)\s*;", txt, re.MULTILINE)
+                if m:
+                    return m.group(1).replace(".", "/")
+        return self.policy.default_base_package.replace(".", "/")
+
+    async def generate_plan(self, repo_path: Path, goal: str, replan: bool = False) -> list[PlanStep]:
+        plan_file = repo_path / "refactor_plan.json"
+        if plan_file.exists() and not replan:
+            raw_steps = json.loads(plan_file.read_text(encoding="utf-8"))
+            return [PlanStep(**s) for s in raw_steps]
+
+        conventions_blocks = await self.memory.rag_search_blocks(
+            f"{self.policy.language} architecture conventions", top_k=12
+        )
+        if not conventions_blocks and (repo_path / "CONVENTIONS.md").exists():
+            conventions_blocks.append((repo_path / "CONVENTIONS.md").read_text(encoding="utf-8-sig"))
+
+        candidate_files = self._discover_source_files(repo_path)
+        candidate_dump = "\n\n".join(
+            f"=== {p.relative_to(repo_path).as_posix()} ===\n{p.read_text(encoding='utf-8-sig')}"
+            for p in candidate_files[:15]
+        )
+
+        prompt = self.policy.planner_prompt_template.format(
+            goal=goal,
+            conventions="\n\n".join(conventions_blocks),
+            candidate_sources=candidate_dump,
+        )
+        raw = await self.router.chat([{"role": "user", "content": prompt}], tier="heavy")
+        m = re.search(r"\[.*\]", raw, flags=re.DOTALL)
+        if not m:
+            raise ValueError(f"Planner failed to return a JSON array:\n{raw[:500]}")
+
+        raw_steps = json.loads(m.group(0))
+        base_pkg_path = self._detect_base_package_path(repo_path)
+
+        steps: list[PlanStep] = []
+        for st in raw_steps:
+            fixed_targets: list[str] = []
+            fixed_instr: dict[str, str] = {}
+            for t in st.get("targets", []):
+                norm = t.replace("\\", "/")
+                if not norm.startswith("src/"):
+                    if norm.startswith("test/"):
+                        norm = f"src/test/java/{base_pkg_path}/" + norm[5:]
+                    else:
+                        norm = f"src/main/java/{base_pkg_path}/" + norm
+                fixed_targets.append(norm)
+                fixed_instr[norm] = st.get("instructions", {}).get(t, "")
+            st["targets"] = fixed_targets
+            st["instructions"] = fixed_instr
+            steps.append(PlanStep(**st))
+
+        plan_file.write_text(json.dumps([s.model_dump() for s in steps], indent=2), encoding="utf-8")
+        return steps
+
+    async def _generate_target_file(
+        self,
+        repo_path: Path,
+        target_rel: str,
+        task_instructions: str,
+        tier: str,
+        use_rag: bool,
+    ) -> None:
+        target_path = repo_path / target_rel
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+
+        ctx_blocks = (
+            await self.memory.rag_search_blocks(
+                f"{target_rel}\n{task_instructions}", exclude_file=target_rel, top_k=12
+            )
+            if use_rag
+            else []
+        )
+        if not ctx_blocks and (repo_path / "CONVENTIONS.md").exists():
+            ctx_blocks.append(f"--- CONVENTIONS.md ---\n{(repo_path / 'CONVENTIONS.md').read_text(encoding='utf-8-sig')}")
+
+        for existing in self._discover_source_files(repo_path):
+            rel_posix = existing.relative_to(repo_path).as_posix()
+            if rel_posix != target_rel and rel_posix.startswith("src/main/"):
+                ctx_blocks.append(f"--- {rel_posix} ---\n{existing.read_text(encoding='utf-8-sig')}")
+
+        current_code = target_path.read_text(encoding="utf-8-sig") if target_path.exists() else ""
+        current_section = f"Current content of {target_rel}:\n{current_code}\n\n" if current_code else ""
+
+        prompt = (
+            f"You are a principal {self.policy.language} software architect.\n"
+            f"Target file: {target_rel} (top-level public type MUST match filename '{target_path.stem}')\n\n"
+            f"Context files:\n" + "\n\n".join(ctx_blocks) + "\n\n"
+            f"{current_section}"
+            f"Task:\n{task_instructions}\n\n"
+            f"CRITICAL: Output ONLY a single fenced ```{self.policy.language} code block containing the complete, compilable file for {target_rel} "
+            f"(replacing its previous contents entirely—never duplicate declarations). No explanations."
+        )
+        raw = await self.router.chat([{"role": "user", "content": prompt}], tier=tier)
+        code = self._extract_code_block(raw)
+        if code:
+            target_path.write_text(code, encoding="utf-8")
+
+    async def run(
+        self,
+        repo_dir: str,
+        goal: str,
+        max_attempts: int = 3,
+        start_step: int = 1,
+        replan: bool = False,
+        use_rag: bool = True,
+    ) -> RefactorResult:
+        repo_path = Path(repo_dir).resolve()
+        if use_rag:
+            await self.memory.ensure_workspace_indexed(repo_path, self.policy.index_targets)
+
+        steps = await self.generate_plan(repo_path, goal=goal, replan=replan)
+        all_modified: list[str] = []
+        steps_completed = 0
+        last_errs = ""
+
+        for step in steps:
+            if step.step < start_step:
+                steps_completed += 1
+                continue
+
+            last_errs = ""
+            first_err = ""
+            passed = False
+
+            for attempt in range(1, max_attempts + 1):
+                tier = "edge" if attempt == 1 else "heavy"
+                for tf in step.targets:
+                    base_instr = step.instructions.get(tf, "")
+                    if last_errs:
+                        hint = await self.memory.search_memory(last_errs) if use_rag else ""
+                        instr = (
+                            f"{base_instr}\n\n"
+                            f"Previous attempt failed verification with:\n{last_errs}\n"
+                            f"{f'Historical fix hint:\n{hint}\n' if hint else ''}"
+                            f"Fix every issue above cleanly."
+                        )
+                    else:
+                        instr = base_instr
+
+                    await self._generate_target_file(repo_path, tf, instr, tier=tier, use_rag=use_rag)
+
+                await self.verifier.pre_build_heal(repo_path, step.targets, use_rag=use_rag)
+
+                ok_guard, guard_err = self.verifier.verify_guardrails(repo_path, step.targets)
+                if not ok_guard:
+                    if attempt == 1:
+                        first_err = guard_err
+                    last_errs = guard_err
+                    continue
+
+                ok_build, build_err = self.verifier.verify_build(repo_path, gate=step.gate)
+                if ok_build:
+                    if attempt > 1 and first_err and use_rag:
+                        summary_instr = " ".join(step.instructions.values())
+                        await self.memory.save_memory(
+                            f"When {step.gate} fails on {step.targets} with: {first_err[:400]} "
+                            f"-> Fix by ensuring: {summary_instr[:400]}"
+                        )
+                    all_modified.extend(step.targets)
+                    steps_completed += 1
+                    passed = True
+                    break
+
+                if attempt == 1:
+                    first_err = build_err
+                last_errs = build_err
+
+            if not passed:
+                return RefactorResult(
+                    success=False,
+                    steps_completed=steps_completed,
+                    total_steps=len(steps),
+                    modified_files=sorted(set(all_modified)),
+                    summary=f"Stopped at Step {step.step} ({step.name}) after {max_attempts} attempts.",
+                    last_error=last_errs,
+                )
+
+        return RefactorResult(
+            success=True,
+            steps_completed=steps_completed,
+            total_steps=len(steps),
+            modified_files=sorted(set(all_modified)),
+            summary=f"Completed all {len(steps)} refactoring steps cleanly.",
+        )
