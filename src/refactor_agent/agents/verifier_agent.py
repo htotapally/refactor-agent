@@ -21,12 +21,34 @@ class BuildVerificationAgent:
         self.retriever = retriever
 
     async def pre_build_heal(self, repo_path: Path, expected_files: list[str], use_rag: bool = True) -> None:
+        # Ensure EVERY main Java file has a valid package declaration matching its path
+        main_java = repo_path / "src/main/java"
+        if main_java.exists():
+            for jf in main_java.rglob("*.java"):
+                rel_p = jf.relative_to(repo_path).as_posix()
+                pkg_dir = Path(rel_p[len("src/main/java/"):]).parent.as_posix()
+                expected_pkg = pkg_dir.replace("/", ".")
+                txt = jf.read_text(encoding="utf-8-sig")
+                if expected_pkg and expected_pkg != "." and not re.search(r"^\s*package\s+[\w.]+\s*;", txt, re.MULTILINE):
+                    jf.write_text(f"package {expected_pkg};\n\n" + txt.lstrip(), encoding="utf-8")
+    
         pp = self.policy.java_post_processors
         for rel in expected_files:
             p = repo_path / rel
             if not p.exists() or p.suffix != ".java":
                 continue
             s = p.read_text(encoding="utf-8-sig")
+            rel_posix = rel.replace("\\", "/")
+
+            # 1. Deterministically ensure package declaration matches directory path
+            for root_prefix in ("src/main/java/", "src/test/java/"):
+                if rel_posix.startswith(root_prefix):
+                    pkg_dir = Path(rel_posix[len(root_prefix):]).parent.as_posix()
+                    expected_pkg = pkg_dir.replace("/", ".")
+                    if expected_pkg and expected_pkg != "." and not re.search(r"^\s*package\s+[\w.]+\s*;", s, re.MULTILINE):
+                        s = f"package {expected_pkg};\n\n" + s.lstrip()
+                        p.write_text(s, encoding="utf-8")
+                    break
 
             if pp.normalize_top_level_type:
                 m_type = re.search(r"\bpublic\s+(?:final\s+|abstract\s+)?(?:class|interface|record|enum)\s+(\w+)", s)
@@ -35,8 +57,7 @@ class BuildVerificationAgent:
                     s = re.sub(rf"\b{re.escape(wrong)}\b", p.stem, s)
                     p.write_text(s, encoding="utf-8")
 
-            posix_path = p.as_posix()
-            if "repository/" in posix_path:
+            if "repository/" in rel_posix:
                 cleaned = re.sub(r"\s+throws\s+SQLException\b", "", s)
                 cleaned = "\n".join(
                     ln for ln in cleaned.splitlines()
@@ -46,7 +67,7 @@ class BuildVerificationAgent:
                     s = cleaned
                     p.write_text(s, encoding="utf-8")
 
-            if "src/test/java" in posix_path:
+            if "src/test/java" in rel_posix:
                 updated = s
                 for rep in pp.test_replacements:
                     updated = re.sub(rep.pattern, rep.replacement, updated)
@@ -67,7 +88,11 @@ class BuildVerificationAgent:
         for jf in all_files:
             text = jf.read_text(encoding="utf-8-sig")
             pkg_m = re.search(r"^\s*package\s+([\w.]+)\s*;", text, re.MULTILINE)
-            type_m = re.search(r"\b(?:public\s+)?(?:final\s+|abstract\s+)?(?:class|interface|record|enum)\s+(\w+)", text)
+            type_m = re.search(
+                rf"\bpublic\s+(?:final\s+|abstract\s+)?(?:class|interface|record|enum)\s+({re.escape(jf.stem)})\b",
+                text,
+            )
+            
             if pkg_m and type_m:
                 local_types[type_m.group(1)] = f"{pkg_m.group(1)}.{type_m.group(1)}"
 

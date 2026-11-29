@@ -1,0 +1,18 @@
+services:
+  refactor-agent:
+    build: .
+    container_name: refactor-agent
+    ports:
+      - "8095:8095"
+    environment:
+      - MCP_HOST=0.0.0.0
+      - MCP_PORT=8095
+      - BIFROST_BASE_URL=http://docker.internal
+      - MEMORY_API_BASE=http://docker.internal
+      - REGISTRY_URL=http://docker.internal
+      - PUBLIC_BASE_URL=http://docker.internal
+    volumes:
+      - C:/Users/htota/mcp:/workspaces
+      - ~/.m2:/root/.m2
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
