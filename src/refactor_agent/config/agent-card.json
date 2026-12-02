@@ -1,0 +1,45 @@
+{
+  "name": "refactor-agent",
+  "description": "Autonomous 7-agent phased refactoring service with Bifrost tiered LLM routing.",
+  "version": "0.2.0",
+  "supportedInterfaces": [
+    {
+      "url": "http://refactor-agent:8095/a2a",
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "1.0"
+    }
+  ],
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false,
+    "stateTransitionHistory": true
+  },
+  "defaultInputModes": ["application/json", "text/plain"],
+  "defaultOutputModes": ["application/json"],
+  "skills": [
+    {
+      "id": "phased-refactoring",
+      "name": "Phased Architectural Refactoring",
+      "description": "Runs Scout -> Planner -> Transformer -> Verifier -> Distiller across a target repo.",
+      "tags": ["java", "spring-boot", "refactoring", "archunit", "pmd"]
+    },
+    {
+      "id": "repository-scouting",
+      "name": "Repository Scouting & Rule Discovery",
+      "description": "Extracts architectural boundaries, canonical imports, and indexes workspace chunks.",
+      "tags": ["discovery", "milvus", "rag"]
+    },
+    {
+      "id": "build-verification",
+      "name": "Deterministic Guardrail & Build Gate Verification",
+      "description": "Runs zero-token auto-healing, Milvus DynamicPolicyStore regex rules, and Maven gates.",
+      "tags": ["verification", "guardrails", "maven"]
+    },
+    {
+      "id": "knowledge-retrieval",
+      "name": "Cross-Project Policy & Episodic Memory Retrieval",
+      "description": "Queries active dynamic policy rules, RAG chunks, and historical fix hints.",
+      "tags": ["memory", "policy-store", "milvus"]
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+services:
+  refactor-agent:
+    environment:
+      - MCP_HOST=${MCP_HOST:-0.0.0.0}
+      - MCP_PORT=${MCP_PORT:-8095}
+      - AGENT_SERVICE_NAME=${AGENT_SERVICE_NAME:-refactor-agent}
+      - GATEWAY_SERVICE_NAME=${GATEWAY_SERVICE_NAME:-mcp-bifrost-gateway}
+      - BIFROST_BASE_URL=${BIFROST_BASE_URL:-http://mcp-bifrost-gateway:8080}
+      - MEMORY_API_BASE=${MEMORY_API_BASE:-http://host.docker.internal}
+      - REGISTRY_URL=${REGISTRY_URL:-http://host.docker.internal}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://refactor-agent:8095}
+    volumes:
+      - ${WORKSPACES_DIR:-C:/Users/htota/mcp}:/workspaces
+      - ${M2_DIR:-~/.m2}:/root/.m2
+    networks:
+      - default
+      - bifrost_net
+
+networks:
+  bifrost_net:
+    external: true
+    name: ${BIFROST_DOCKER_NETWORK:-bridge}

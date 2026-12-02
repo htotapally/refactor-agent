@@ -11,8 +11,15 @@ from .config import load_policy, settings
 from .llm_router import TieredLLMRouter
 from .memory_client import MemoryClient
 from .registry import publish_to_registry
+from mcp.server.transport_security import TransportSecuritySettings
+
 
 app = typer.Typer(help="Standalone Phased Refactoring CLI & Multi-Agent MCP SSE Server")
+
+mcp = MCPServer(
+    "refactor-agent",
+    version="0.2.0",
+)
 
 
 async def _run_pipeline(
@@ -54,12 +61,6 @@ async def mcp_lifespan(server: MCPServer):
         typer.echo(f"[REGISTRY] Warning: failed to register at {settings.registry_url}: {exc}", err=True)
     yield
 
-
-mcp = MCPServer(
-    "refactor-agent",
-    version="0.2.0",
-    lifespan=mcp_lifespan,
-)
 
 
 @mcp.tool(name="refactor_repository")
@@ -207,13 +208,32 @@ def cli_run(
     if not result["success"]:
         raise typer.Exit(code=1)
 
+
 @app.command("serve")
 def cli_serve(
     host: str = typer.Option(settings.mcp_host, "--host"),
     port: int = typer.Option(settings.mcp_port, "--port"),
 ):
     """Start unified MCP SSE (:8095/sse) + A2A (/.well-known/agent.json & /a2a) server."""
-    starlette_app = mcp.sse_app(sse_path="/sse")
+    starlette_app = mcp.sse_app(
+        sse_path="/sse",
+        host=host,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=[
+                "localhost:*",
+                "127.0.0.1:*",
+                "refactor-agent:*",
+                f"refactor-agent:{port}",
+            ],
+            allowed_origins=[
+                "http://localhost:*",
+                "http://127.0.0.1:*",
+                "http://refactor-agent:*",
+                "http://mcp-bifrost-gateway:*",
+            ],
+        ),
+    )
     starlette_app.routes.extend(create_a2a_routes(host=host, port=port))
     uvicorn.run(starlette_app, host=host, port=port)
 

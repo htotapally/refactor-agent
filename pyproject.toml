@@ -22,3 +22,6 @@ refactor-agent = "refactor_agent.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+refactor_agent = ["config/*.json", "config/*.yaml", "config/*.yml"]

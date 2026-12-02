@@ -1,7 +1,9 @@
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 from typing import Any
 import uuid
+
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -14,56 +16,124 @@ from .memory_client import MemoryClient
 # In-memory A2A Task store for tasks/get polling
 _A2A_TASKS: dict[str, dict[str, Any]] = {}
 
+_AGENT_CARD_PATH = Path(__file__).resolve().parent / "config" / "agent-card.json"
 
-def build_agent_card(host: str, port: int) -> dict[str, Any]:
+
+def _resolve_base_url(host: str, port: int, request: Request | None = None) -> str:
+    # 1. Prefer explicit PUBLIC_BASE_URL if configured (and not placeholder docker.internal)
+    configured = getattr(settings, "public_base_url", "").rstrip("/")
+    if configured and "docker.internal" not in configured:
+        return configured
+    # 2. Derive dynamically from the Host header Bifrost used to fetch the card (e.g. http://refactor-agent:8095)
+    if request is not None:
+        return str(request.base_url).rstrip("/")
     public_host = "localhost" if host in ("0.0.0.0", "127.0.0.1") else host
-    base_url = f"http://{public_host}:{port}"
-    return {
-        "name": "refactor-agent",
-        "description": (
-            "Autonomous 7-agent phased refactoring service with Bifrost tiered LLM routing "
-            "(Edge 3B -> Heavy 7B -> Frontier), Milvus DynamicPolicyStore, and deterministic build gates."
-        ),
-        "url": f"{base_url}/a2a",
-        "version": "0.2.0",
-        "protocolVersion": "0.2",
-        "capabilities": {
-            "streaming": False,
-            "pushNotifications": False,
-            "stateTransitionHistory": True,
-        },
-        "defaultInputModes": ["application/json", "text/plain"],
-        "defaultOutputModes": ["application/json"],
-        "skills": [
-            {
-                "id": "phased-refactoring",
-                "name": "Phased Architectural Refactoring",
-                "description": "Runs Scout -> Planner -> Transformer -> Verifier -> Distiller across a target repo.",
-                "tags": ["java", "spring-boot", "refactoring", "archunit", "pmd"],
-                "examples": [
-                    '{"skill": "phased-refactoring", "repo_path": "C:/repo", "goal": "Decompose LegacyService"}'
-                ],
-            },
-            {
-                "id": "repository-scouting",
-                "name": "Repository Scouting & Rule Discovery",
-                "description": "Extracts architectural boundaries, canonical imports, and indexes workspace chunks.",
-                "tags": ["discovery", "milvus", "rag"],
-            },
-            {
-                "id": "build-verification",
-                "name": "Deterministic Guardrail & Build Gate Verification",
-                "description": "Runs zero-token auto-healing, Milvus DynamicPolicyStore regex rules, and Maven gates.",
-                "tags": ["verification", "guardrails", "maven"],
-            },
-            {
-                "id": "knowledge-retrieval",
-                "name": "Cross-Project Policy & Episodic Memory Retrieval",
-                "description": "Queries active dynamic policy rules, RAG chunks, and historical fix hints.",
-                "tags": ["memory", "policy-store", "milvus"],
-            },
-        ],
-    }
+    return f"http://{public_host}:{port}"
+
+
+def build_agent_card(host: str, port: int, request: Request | None = None) -> dict[str, Any]:
+    card = json.loads(_AGENT_CARD_PATH.read_text(encoding="utf-8"))
+    base_url = _resolve_base_url(host, port, request)
+    a2a_url = f"{base_url}/a2a"
+
+    for iface in card.get("supportedInterfaces", []):
+        iface["url"] = a2a_url
+    return card
+    
+def create_a2a_routes(host: str, port: int) -> list[Route]:
+    async def well_known_agent_card(request: Request) -> JSONResponse:
+        return JSONResponse(build_agent_card(host, port, request=request))
+
+    async def a2a_jsonrpc_endpoint(request: Request) -> JSONResponse:
+        body = await request.json()
+        rpc_id = body.get("id")
+        method = body.get("method", "")
+        params = body.get("params", {}) or {}
+
+        # Support both A2A v1 ("GetTask") and v0.2/v0.3 ("tasks/get")
+        if method in ("GetTask", "tasks/get"):
+            task_id = params.get("id", "")
+            task = _A2A_TASKS.get(task_id)
+            if not task:
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32001, "message": f"Task not found: {task_id}"}},
+                    status_code=404,
+                )
+            return JSONResponse({"jsonrpc": "2.0", "id": rpc_id, "result": task})
+
+        # Support A2A v1 ("SendMessage") and v0.2/v0.3 ("message/send", "tasks/send")
+        # Support both A2A v1 ("GetTask") and v0.2/v0.3 ("tasks/get")
+        if method in ("GetTask", "tasks/get"):
+            task_id = params.get("id", "")
+            task = _A2A_TASKS.get(task_id)
+            if not task:
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32001, "message": f"Task not found: {task_id}"}},
+                    status_code=404,
+                )
+            return JSONResponse({"jsonrpc": "2.0", "id": rpc_id, "result": {"task": task}})
+
+        # Support A2A v1 ("SendMessage") and v0.2/v0.3 ("message/send", "tasks/send")
+        if method not in ("SendMessage", "message/send", "tasks/send"):
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": f"Unsupported method: {method}"}},
+                status_code=400,
+            )
+
+        task_id = params.get("id") or f"task-{uuid.uuid4().hex[:12]}"
+        context_id = params.get("contextId") or f"ctx-{uuid.uuid4().hex[:10]}"
+        now = datetime.now(timezone.utc).isoformat()
+
+        task_record: dict[str, Any] = {
+            "id": task_id,
+            "contextId": context_id,
+            "status": {"state": "TASK_STATE_WORKING", "timestamp": now},
+            "artifacts": [],
+        }
+        _A2A_TASKS[task_id] = task_record
+
+        try:
+            payload = _extract_a2a_payload(params)
+            result_data = await _dispatch_skill(payload)
+            finished_at = datetime.now(timezone.utc).isoformat()
+
+            task_record["status"] = {
+                "state": "TASK_STATE_COMPLETED",
+                "timestamp": finished_at,
+                "message": {
+                    "messageId": f"msg-{uuid.uuid4().hex[:8]}",
+                    "role": "ROLE_AGENT",
+                    "parts": [{"text": f"Completed skill '{payload.get('skill', 'phased-refactoring')}'."}],
+                },
+            }
+            task_record["artifacts"] = [
+                {
+                    "artifactId": f"art-{uuid.uuid4().hex[:8]}",
+                    "name": "refactoring-result",
+                    "parts": [{"data": result_data}],
+                }
+            ]
+            return JSONResponse({"jsonrpc": "2.0", "id": rpc_id, "result": {"task": task_record}})
+        except Exception as exc:
+            failed_at = datetime.now(timezone.utc).isoformat()
+            task_record["status"] = {
+                "state": "TASK_STATE_FAILED",
+                "timestamp": failed_at,
+                "message": {
+                    "messageId": f"msg-{uuid.uuid4().hex[:8]}",
+                    "role": "ROLE_AGENT",
+                    "parts": [{"text": str(exc)}],
+                },
+            }
+            return JSONResponse({"jsonrpc": "2.0", "id": rpc_id, "result": {"task": task_record}})
+
+    return [
+        Route("/.well-known/agent.json", well_known_agent_card, methods=["GET"]),
+        Route("/.well-known/agent-card.json", well_known_agent_card, methods=["GET"]),
+        Route("/a2a", a2a_jsonrpc_endpoint, methods=["POST"]),
+    ]
+
+
 
 
 def _extract_a2a_payload(params: dict[str, Any]) -> dict[str, Any]:
@@ -157,75 +227,3 @@ async def _dispatch_skill(payload: dict[str, Any]) -> dict[str, Any]:
         await router.close()
         await memory.close()
 
-
-def create_a2a_routes(host: str, port: int) -> list[Route]:
-    card = build_agent_card(host, port)
-
-    async def well_known_agent_card(request: Request) -> JSONResponse:
-        return JSONResponse(card)
-
-    async def a2a_jsonrpc_endpoint(request: Request) -> JSONResponse:
-        body = await request.json()
-        rpc_id = body.get("id")
-        method = body.get("method", "")
-        params = body.get("params", {}) or {}
-
-        if method == "tasks/get":
-            task_id = params.get("id", "")
-            task = _A2A_TASKS.get(task_id)
-            if not task:
-                return JSONResponse(
-                    {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32001, "message": f"Task not found: {task_id}"}},
-                    status_code=404,
-                )
-            return JSONResponse({"jsonrpc": "2.0", "id": rpc_id, "result": task})
-
-        if method not in ("message/send", "tasks/send"):
-            return JSONResponse(
-                {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": f"Unsupported method: {method}"}},
-                status_code=400,
-            )
-
-        task_id = params.get("id") or f"task-{uuid.uuid4().hex[:12]}"
-        context_id = params.get("contextId") or f"ctx-{uuid.uuid4().hex[:10]}"
-        now = datetime.now(timezone.utc).isoformat()
-
-        task_record: dict[str, Any] = {
-            "id": task_id,
-            "contextId": context_id,
-            "kind": "task",
-            "status": {"state": "working", "timestamp": now},
-            "artifacts": [],
-        }
-        _A2A_TASKS[task_id] = task_record
-
-        try:
-            payload = _extract_a2a_payload(params)
-            result_data = await _dispatch_skill(payload)
-            succeeded = result_data.get("success", result_data.get("passed", True))
-            final_state = "completed" if succeeded else "failed"
-
-            task_record["status"] = {
-                "state": final_state,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
-            task_record["artifacts"] = [
-                {
-                    "artifactId": f"art-{uuid.uuid4().hex[:8]}",
-                    "name": f"{payload.get('skill', 'phased-refactoring')}-result",
-                    "parts": [{"kind": "data", "data": result_data}],
-                }
-            ]
-            return JSONResponse({"jsonrpc": "2.0", "id": rpc_id, "result": task_record})
-        except Exception as exc:
-            task_record["status"] = {
-                "state": "failed",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "message": {"role": "agent", "parts": [{"kind": "text", "text": str(exc)}]},
-            }
-            return JSONResponse({"jsonrpc": "2.0", "id": rpc_id, "result": task_record})
-
-    return [
-        Route("/.well-known/agent.json", well_known_agent_card, methods=["GET"]),
-        Route("/a2a", a2a_jsonrpc_endpoint, methods=["POST"]),
-    ]
